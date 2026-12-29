@@ -1,11 +1,11 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { Link, Navigate, useNavigate, useSearchParams, useLocation } from "react-router-dom";
 import db from "../db.ts";
-import StorageImage from "../components/StorageImage.tsx";
 import AlgoComic from "../components/AlgoComic.tsx";
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const firstOf = (x: any) => (Array.isArray(x) ? x[0] : x);
+import {
+  fetchCommunityInvite,
+  type CommunityInvitePreview,
+} from "../utils/communityInvite.ts";
 
 export default function Auth() {
   const navigate = useNavigate();
@@ -19,31 +19,25 @@ export default function Auth() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [sentTo, setSentTo] = useState("");
+  const [invitedCommunity, setInvitedCommunity] =
+    useState<CommunityInvitePreview | null>(null);
   const emailInputRef = useRef<HTMLInputElement>(null);
 
-  const { data: commData } = db.useQuery(
-    inviteCode
-      ? {
-          communities: {
-            $: { where: { code: inviteCode } },
-            creator: { profile: {} },
-          },
-        }
-      : null,
-  );
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const invitedCommunity: any = commData?.communities?.[0];
-  const creatorObj = firstOf(invitedCommunity?.creator);
-  const creatorProfiles = Array.isArray(creatorObj?.profile)
-    ? creatorObj.profile
-    : creatorObj?.profile
-      ? [creatorObj.profile]
-      : [];
-  const creatorProfile = creatorProfiles[0];
-  const ownerName: string | undefined = creatorProfile?.name;
-  const ownerPhoto: string | undefined =
-    creatorProfile?.photoUrl ||
-    (Array.isArray(creatorProfile?.photoUrls) ? creatorProfile.photoUrls[0] : undefined);
+  useEffect(() => {
+    if (!inviteCode) {
+      setInvitedCommunity(null);
+      return;
+    }
+    const controller = new AbortController();
+    fetchCommunityInvite(inviteCode, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      setInvitedCommunity(result.status === "ok" ? result.community : null);
+    });
+    return () => controller.abort();
+  }, [inviteCode]);
+
+  const ownerName: string | undefined = invitedCommunity?.ownerName || undefined;
+  const ownerPhoto: string | undefined = invitedCommunity?.ownerPhoto || undefined;
   const ownerMessage: string | undefined = invitedCommunity?.description?.trim();
 
   // If already logged in, redirect
@@ -104,8 +98,9 @@ export default function Auth() {
           {/* Banner Image */}
           {invitedCommunity?.coverImageUrl ? (
             <div className="w-full h-44 sm:h-56 relative border-b border-grape-800/70">
-              <StorageImage
-                pathOrUrl={invitedCommunity.coverImageUrl}
+              <img
+                src={invitedCommunity.coverImageUrl}
+                alt=""
                 className="w-full h-full object-cover"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-[#1a0b2e] via-transparent to-transparent" />
@@ -158,8 +153,8 @@ export default function Auth() {
               <div className="mb-6 bg-[#0f0a1a]/80 border border-grape-700/80 rounded-xl p-4 text-left">
                 <div className="flex items-center gap-3 mb-2">
                   {ownerPhoto ? (
-                    <StorageImage
-                      pathOrUrl={ownerPhoto}
+                    <img
+                      src={ownerPhoto}
                       alt={ownerName || "Organizer"}
                       className="w-9 h-9 rounded-full object-cover border border-grape-500 flex-shrink-0"
                     />

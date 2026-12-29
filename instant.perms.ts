@@ -1,23 +1,45 @@
 import type { InstantRules } from "@instantdb/react";
 
 const rules = {
+  $default: {
+    allow: {
+      $default: "false",
+    },
+  },
+  attrs: {
+    allow: {
+      $default: "false",
+      create: "false",
+    },
+  },
   profiles: {
     allow: {
-      view: "true",
-      create: "isOwner",
-      update: "isOwner",
+      view:
+        "isOwner || isCommunityMember || isCommunityAdmin || isGlobalAdmin || isCommunityCreator || isMatchedWith",
+      create: "false",
+      update: "isOwner && onlyEditableProfileFields",
       delete:
+        "isOwner || isCommunityAdmin || isGlobalAdmin || isCommunityCreator",
+    },
+    fields: {
+      phone:
         "isOwner || isCommunityAdmin || isGlobalAdmin || isCommunityCreator",
     },
     bind: [
       "isOwner",
-      "auth.id in data.ref('user.id')",
+      "auth.id != null && auth.id in data.ref('user.id')",
+      "isCommunityMember",
+      "auth.id != null && auth.id in data.ref('community.profiles.user.id')",
       "isCommunityAdmin",
-      "auth.email in data.ref('community.adminEmails')",
+      "auth.email != null && auth.email in data.ref('community.adminEmails')",
       "isGlobalAdmin",
-      "auth.email == 'uri.valevski@gmail.com'",
+      "auth.email != null && auth.email == 'uri.valevski@gmail.com'",
       "isCommunityCreator",
-      "auth.id in data.ref('community.creator.id')",
+      "auth.id != null && auth.id in data.ref('community.creator.id')",
+      "isMatchedWith",
+      "auth.id != null && (auth.id in data.ref('user.matchesAsUser1.user2.id') || auth.id in data.ref('user.matchesAsUser2.user1.id'))",
+      "onlyEditableProfileFields",
+      "request.modifiedFields.all(f, f in ['name', 'age', 'gender', 'attractedTo', 'relationshipStatus', 'tags', 'bio', 'aiDescription', 'location', 'phone', 'photoUrl', 'photoUrls', 'lookingFor', 'links', 'matchWithStatuses'])",
     ],
   },
   onboardingChats: {
@@ -27,22 +49,27 @@ const rules = {
       update: "false",
       delete: "isOwner",
     },
-    bind: ["isOwner", "auth.id in data.ref('user.id')"],
+    bind: ["isOwner", "auth.id != null && auth.id in data.ref('user.id')"],
   },
   communities: {
     allow: {
-      view: "true",
-      create: "true",
+      view: "isMember || isAdmin || isGlobalAdmin || isCreator",
+      create: "isCreator",
       update: "isAdmin || isGlobalAdmin || isCreator",
       delete: "isAdmin || isGlobalAdmin || isCreator",
     },
+    fields: {
+      adminEmails: "isAdmin || isGlobalAdmin || isCreator",
+    },
     bind: [
+      "isMember",
+      "auth.id != null && auth.id in data.ref('profiles.user.id')",
       "isAdmin",
-      "auth.email in data.adminEmails",
+      "auth.email != null && auth.email in data.adminEmails",
       "isGlobalAdmin",
-      "auth.email == 'uri.valevski@gmail.com'",
+      "auth.email != null && auth.email == 'uri.valevski@gmail.com'",
       "isCreator",
-      "auth.id in data.ref('creator.id')",
+      "auth.id != null && auth.id in data.ref('creator.id')",
     ],
   },
   comparisons: {
@@ -52,7 +79,10 @@ const rules = {
       update: "false",
       delete: "isVoter",
     },
-    bind: ["isVoter", "auth.id in data.ref('voterProfile.user.id')"],
+    bind: [
+      "isVoter",
+      "auth.id != null && auth.id in data.ref('voterProfile.user.id')",
+    ],
   },
   eloRatings: {
     allow: {
@@ -63,14 +93,14 @@ const rules = {
     },
     bind: [
       "isRater",
-      "auth.id in data.ref('raterProfile.user.id')",
+      "auth.id != null && auth.id in data.ref('raterProfile.user.id')",
       "isCommunityAdmin",
-      "auth.email in data.ref('raterProfile.community.adminEmails')",
+      "auth.email != null && auth.email in data.ref('raterProfile.community.adminEmails')",
     ],
   },
   matchCycles: {
     allow: {
-      view: "true",
+      view: "auth.id != null",
       create: "false",
       update: "false",
       delete: "false",
@@ -80,12 +110,14 @@ const rules = {
     allow: {
       view: "isParticipant",
       create: "false",
-      update: "isParticipant",
+      update: "isParticipant && onlyRevealed",
       delete: "false",
     },
     bind: [
       "isParticipant",
-      "auth.id in data.ref('user1.id') || auth.id in data.ref('user2.id')",
+      "auth.id != null && (auth.id in data.ref('user1.id') || auth.id in data.ref('user2.id'))",
+      "onlyRevealed",
+      "request.modifiedFields.all(f, f in ['revealed'])",
     ],
   },
   chatMessages: {
@@ -97,28 +129,30 @@ const rules = {
     },
     bind: [
       "isMatchParticipant",
-      "auth.id in data.ref('match.user1.id') || auth.id in data.ref('match.user2.id')",
+      "auth.id != null && (auth.id in data.ref('match.user1.id') || auth.id in data.ref('match.user2.id'))",
       "isSenderAndMatchParticipant",
-      "auth.id == data.ref('sender.id') && (auth.id in data.ref('match.user1.id') || auth.id in data.ref('match.user2.id'))",
+      "auth.id != null && auth.id in data.ref('sender.id') && (auth.id in data.ref('match.user1.id') || auth.id in data.ref('match.user2.id'))",
     ],
   },
   $users: {
     allow: {
-      view: "true",
+      view: "auth.id != null",
+      create: "data.email != null",
+      update: "false",
+      delete: "false",
+    },
+    fields: {
+      email: "auth.id != null && auth.id == data.id",
     },
   },
   $files: {
     allow: {
-      view: "true",
-      create: "isLoggedIn",
-      delete: "isOwner",
+      view:
+        "auth.id != null && ruleParams.path != null && ruleParams.path != '' && data.path == ruleParams.path",
+      create: "auth.id != null",
+      update: "false",
+      delete: "false",
     },
-    bind: [
-      "isLoggedIn",
-      "auth.id != ''",
-      "isOwner",
-      "auth.id == data.creator",
-    ],
   },
 } satisfies InstantRules;
 

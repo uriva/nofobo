@@ -314,17 +314,6 @@ export default function Admin() {
 
     setSavingCommunityInfo(true);
     try {
-      // If the code is changing, check it doesn't conflict
-      if (code !== activeCommunityCode) {
-        const { data: conflict } = await db.queryOnce({
-          communities: { $: { where: { code } } },
-        });
-        if (conflict?.communities?.length) {
-          alert("Code already exists");
-          return;
-        }
-      }
-
       await db.transact([
         db.tx.communities[community.id].update({
           name,
@@ -340,7 +329,13 @@ export default function Admin() {
       setIsEditingCommunityInfo(false);
     } catch (e) {
       console.error("Save community info error:", e);
-      alert(e instanceof Error ? e.message : "Failed to save community info");
+      const errObj = e as { body?: { type?: string; message?: string }; message?: string };
+      const errMsg = errObj?.body?.message || errObj?.message || "";
+      if (errObj?.body?.type === "record-not-unique" || /unique/i.test(errMsg)) {
+        alert("Code already exists");
+      } else {
+        alert(e instanceof Error ? e.message : "Failed to save community info");
+      }
     } finally {
       setSavingCommunityInfo(false);
     }

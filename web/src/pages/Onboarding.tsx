@@ -2,13 +2,16 @@ import { useState, useRef, useEffect, useMemo } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { id } from "@instantdb/react";
 import db from "../db.ts";
+import { API_URL } from "../../../constants.ts";
 import { extractPath } from "../utils/storage.ts";
+import {
+  fetchCommunityInvite,
+  type CommunityInvitePreview,
+} from "../utils/communityInvite.ts";
 import StorageImage from "../components/StorageImage.tsx";
 import Spinner from "../components/Spinner.tsx";
 import AlgoComic from "../components/AlgoComic.tsx";
 import { normalizePhone } from "../utils/phone.ts";
-
-const VALID_COMMUNITY_CODES = ["burningdesire"];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const firstOf = (x: any) => (Array.isArray(x) ? x[0] : x);
@@ -22,7 +25,7 @@ const RELATIONSHIP_STATUSES = [
 
 const MAX_PHOTOS = 6;
 
-function generateRandomCode(length = 6): string {
+function generateRandomCode(length = 8): string {
   const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
   let result = "";
   const randomValues = new Uint8Array(length);
@@ -31,18 +34,6 @@ function generateRandomCode(length = 6): string {
     result += chars[randomValues[i] % chars.length];
   }
   return result;
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function getUniqueCommunityCode(existingCommunities: any[]): string {
-  let code = generateRandomCode(6);
-  while (
-    VALID_COMMUNITY_CODES.includes(code) ||
-    existingCommunities.some((c: any) => c.code === code)
-  ) {
-    code = generateRandomCode(6);
-  }
-  return code;
 }
 
 interface PhotoItem {
@@ -73,8 +64,10 @@ export default function Onboarding() {
   const [creatingCommunity, setCreatingCommunity] = useState(false);
   const [showComicOnProfile, setShowComicOnProfile] = useState(false);
   const coverInputRef = useRef<HTMLInputElement>(null);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const [createdCommunity, setCreatedCommunity] = useState<any | null>(null);
+  const [invitedCommunity, setInvitedCommunity] =
+    useState<CommunityInvitePreview | null>(null);
+  const [loadingInvite, setLoadingInvite] = useState(Boolean(initialCodeParam));
+  const [checkingCode, setCheckingCode] = useState(false);
   const [codeError, setCodeError] = useState("");
   const [name, setName] = useState("");
   const [age, setAge] = useState("");
@@ -91,8 +84,9 @@ export default function Onboarding() {
   const [saveError, setSaveError] = useState("");
   const photoInputRef = useRef<HTMLInputElement>(null);
   const hasPrefilledRef = useRef(false);
+  const handledCodeParamRef = useRef<string | null>(null);
 
-  // Check user's profiles and communities
+  // Check only the signed-in user's own profiles (never enumerate communities)
   const { data, isLoading: loadingData } = db.useQuery(
     user
       ? {
@@ -102,53 +96,77 @@ export default function Onboarding() {
             },
             community: {},
           },
-          communities: {
-            creator: { profile: {} },
-          },
         }
       : null,
   );
 
-  const communities = useMemo(() => data?.communities || [], [data?.communities]);
   const completedProfiles = useMemo(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     () => (data?.profiles || []).filter((p: any) => p.onboardingComplete),
     [data?.profiles],
   );
 
-  // Auto-fill and auto-advance community code from query param
+  // Auto-fill and validate community code from query param via scoped server lookup
   useEffect(() => {
     const codeParam = searchParams.get("code")?.trim().toLowerCase();
-    if (codeParam && communities.length > 0) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const isValid = VALID_COMMUNITY_CODES.includes(codeParam) || communities.some((c: any) => c.code === codeParam);
-      if (isValid) {
-        setCommunityCode(codeParam);
-        // If user already has a completed profile in this community, go straight to compare
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const alreadyInCommunity = completedProfiles.some((p: any) => firstOf(p.community)?.code === codeParam);
-        if (alreadyInCommunity && !isNew) {
-          localStorage.setItem("activeCommunityCode", codeParam);
-          navigate("/app/compare");
-        } else {
-          setStep("profile");
-        }
-      } else {
+    if (!codeParam) {
+      handledCodeParamRef.current = null;
+      setLoadingInvite(false);
+      return;
+    }
+    if (loadingData) return;
+
+    // If user already has a completed profile in this community, go straight to compare
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const alreadyInCommunity = completedProfiles.some((p: any) => firstOf(p.community)?.code === codeParam);
+    if (alreadyInCommunity && !isNew) {
+      localStorage.setItem("activeCommunityCode", codeParam);
+      navigate("/app/compare");
+      return;
+    }
+
+    if (handledCodeParamRef.current === codeParam) {
+      setLoadingInvite(false);
+      return;
+    }
+    handledCodeParamRef.current = codeParam;
+
+    let resolved = false;
+    const controller = new AbortController();
+    setLoadingInvite(true);
+    fetchCommunityInvite(codeParam, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      resolved = true;
+      setLoadingInvite(false);
+      if (result.status === "ok") {
+        setInvitedCommunity(result.community);
+        setCommunityCode(result.community.code);
+        setCodeError("");
+        setStep("profile");
+      } else if (result.status === "not_found") {
+        setInvitedCommunity(null);
         setCodeError(`Invalid community code: "${codeParam}"`);
         setStep("code");
+      } else {
+        setInvitedCommunity(null);
+        setCodeError(result.message || "Failed to load community invite.");
+        setStep("code");
       }
-    }
-  }, [searchParams, communities, completedProfiles, isNew, navigate]);
+    });
 
-  // Determine which community settings/tags to show
+    return () => {
+      if (!resolved) {
+        handledCodeParamRef.current = null;
+      }
+      controller.abort();
+    };
+  }, [searchParams, loadingData, completedProfiles, isNew, navigate]);
+
+  // Active invite preview matching the selected community code
   const currentCommunity = useMemo(() => {
     const normalized = communityCode.trim().toLowerCase();
-    return (
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      communities.find((c: any) => c.code === normalized) ||
-      (createdCommunity?.code === normalized ? createdCommunity : undefined)
-    );
-  }, [communities, communityCode, createdCommunity]);
+    return invitedCommunity?.code === normalized ? invitedCommunity : undefined;
+  }, [communityCode, invitedCommunity]);
 
   const availableTags: string[] = useMemo(
     () => (Array.isArray(currentCommunity?.tags) ? currentCommunity.tags : []),
@@ -157,21 +175,28 @@ export default function Onboarding() {
   const requirePhone = !!currentCommunity?.requirePhone;
   const askRelationshipStatus = !!currentCommunity?.askRelationshipStatus || currentCommunity?.code === "burningdesire";
 
-  const handleCodeSubmit = () => {
+  const handleCodeSubmit = async () => {
+    if (checkingCode) return;
     const code = communityCode.trim().toLowerCase();
     if (!code) {
       setCodeError("Please enter a community code");
       return;
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const isValid = VALID_COMMUNITY_CODES.includes(code) || communities.some((c: any) => c.code === code);
-    if (!isValid) {
-      setCodeError("Invalid community code. Ask your organizer or create a new community.");
-      return;
-    }
+    setCheckingCode(true);
+    setCodeError("");
+    const result = await fetchCommunityInvite(code);
+    setCheckingCode(false);
 
-    setStep("profile");
+    if (result.status === "ok") {
+      setInvitedCommunity(result.community);
+      setCommunityCode(result.community.code);
+      setStep("profile");
+    } else if (result.status === "not_found") {
+      setCodeError("Invalid community code. Ask your organizer or create a new community.");
+    } else {
+      setCodeError(result.message || "Failed to verify community code. Please try again.");
+    }
   };
 
   const handleCreateCommunity = async () => {
@@ -182,7 +207,6 @@ export default function Onboarding() {
       return;
     }
 
-    const code = getUniqueCommunityCode(communities);
     setCreatingCommunity(true);
     setCodeError("");
 
@@ -190,7 +214,7 @@ export default function Onboarding() {
       const communityId = id();
       const tagsArray = newCommunityTags
         ? newCommunityTags.split(",").map(t => t.trim()).filter(Boolean)
-        : null;
+        : [];
 
       let coverImageUrl: string | undefined;
       if (newCommunityCoverFile) {
@@ -199,22 +223,55 @@ export default function Onboarding() {
         coverImageUrl = coverPath;
       }
 
-      const commData = {
-        name: commName,
-        code,
-        description: newCommunityDescription.trim() || undefined,
-        coverImageUrl,
-        tags: tagsArray ? tagsArray : undefined,
-        askRelationshipStatus: newCommunityAskRelationshipStatus ? true : undefined,
-        createdAt: Date.now(),
-      };
+      let code = "";
+      let created = false;
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        code = generateRandomCode(8);
+        const commData = {
+          name: commName,
+          code,
+          description: newCommunityDescription.trim() || undefined,
+          coverImageUrl,
+          tags: tagsArray.length > 0 ? tagsArray : undefined,
+          askRelationshipStatus: newCommunityAskRelationshipStatus ? true : undefined,
+          createdAt: Date.now(),
+        };
+        try {
+          await db.transact([
+            db.tx.communities[communityId]
+              .update(commData)
+              .link({ creator: user!.id }),
+          ]);
+          created = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          const errObj = err as { body?: { type?: string; message?: string }; message?: string };
+          const msg = errObj?.body?.message || errObj?.message || "";
+          if (errObj?.body?.type !== "record-not-unique" && !/unique/i.test(msg)) {
+            throw err;
+          }
+        }
+      }
+      if (!created) throw lastErr ?? new Error("Failed to create community");
 
-      await db.transact([
-        db.tx.communities[communityId]
-          .update(commData)
-          .link({ creator: user!.id }),
-      ]);
-      setCreatedCommunity({ id: communityId, ...commData });
+      const existingProfile = completedProfiles[0];
+      const existingOwnerPhoto =
+        existingProfile?.photoUrl ||
+        (Array.isArray(existingProfile?.photoUrls) ? existingProfile.photoUrls[0] : null) ||
+        null;
+      setInvitedCommunity({
+        code,
+        name: commName,
+        description: newCommunityDescription.trim() || null,
+        coverImageUrl: newCommunityCoverPreview || coverImageUrl || null,
+        tags: tagsArray,
+        requirePhone: false,
+        askRelationshipStatus: newCommunityAskRelationshipStatus,
+        ownerName: existingProfile?.name || null,
+        ownerPhoto: existingOwnerPhoto ? extractPath(existingOwnerPhoto) : null,
+      });
       localStorage.setItem("activeCommunityCode", code);
       setCommunityCode(code);
       setStep("profile");
@@ -363,33 +420,10 @@ export default function Onboarding() {
     setSaveError("");
     try {
       const targetCode = communityCode.trim().toLowerCase();
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      let targetCommunity = communities.find((c: any) => c.code === targetCode) ||
-        (createdCommunity?.code === targetCode ? createdCommunity : undefined);
-
-      if (!targetCommunity) {
-        const { data: commQuery } = await db.queryOnce({
-          communities: { $: { where: { code: targetCode } } },
-        });
-        targetCommunity = commQuery?.communities?.[0];
-      }
-
-      if (!targetCommunity) {
+      if (!targetCode) {
         setSaveError("Community not found. Please go back and select a valid community.");
-        setSaving(false);
         return;
       }
-
-      // Reuse profile if user already has one for this community (or an unlinked profile); otherwise create a new profile for this community
-      const allProfiles = data?.profiles || [];
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const existingForCommunity = allProfiles.find((p: any) => {
-        const comm = firstOf(p.community);
-        return comm?.code === targetCode || comm?.id === targetCommunity.id;
-      });
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const unlinkedProfile = allProfiles.find((p: any) => !firstOf(p.community));
-      const profileId = existingForCommunity?.id || unlinkedProfile?.id || id();
 
       // Upload photos
       const finalPhotoUrls: string[] = [...existingPhotoUrls].map(extractPath);
@@ -399,42 +433,35 @@ export default function Onboarding() {
         finalPhotoUrls.push(photoPath);
       }
 
-      const profileData: Record<string, unknown> = {
-        name: name.trim(),
-        age: parsedAge,
-        gender,
-        attractedTo,
-        relationshipStatus: askRelationshipStatus ? (relationshipStatus || undefined) : undefined,
-        tags,
-        bio: bio.trim(),
-        location: location.trim() || undefined,
-        phone: normalizePhone(phone) || undefined,
-        onboardingComplete: true,
-        createdAt: Date.now(),
-      };
-      if (finalPhotoUrls.length > 0) {
-        profileData.photoUrl = finalPhotoUrls[0]; // backward compat
-        profileData.photoUrls = finalPhotoUrls;
-      }
+      const res = await fetch(`${API_URL}/api/communities/join`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${user.refresh_token ?? ""}`,
+        },
+        body: JSON.stringify({
+          code: targetCode,
+          name: name.trim(),
+          age: parsedAge,
+          gender,
+          attractedTo,
+          relationshipStatus: askRelationshipStatus
+            ? (relationshipStatus || undefined)
+            : undefined,
+          tags,
+          bio: bio.trim(),
+          location: location.trim() || undefined,
+          phone: normalizePhone(phone) || undefined,
+          photoUrls: finalPhotoUrls,
+        }),
+      });
 
-      try {
-        await db.transact([
-          db.tx.profiles[profileId]
-            .update(profileData)
-            .link({ user: user.id, community: targetCommunity.id }),
-        ]);
-      } catch (txErr) {
-        // Fallback if DB schema still has a 1:1 constraint on profiles.user
-        const fallbackId = allProfiles[0]?.id;
-        if (fallbackId && fallbackId !== profileId) {
-          await db.transact([
-            db.tx.profiles[fallbackId]
-              .update(profileData)
-              .link({ user: user.id, community: targetCommunity.id }),
-          ]);
-        } else {
-          throw txErr;
-        }
+      const resData = await res.json().catch(() => null);
+      if (!res.ok) {
+        setSaveError(
+          resData?.error || "Failed to join community. Please check your invite code and try again.",
+        );
+        return;
       }
 
       localStorage.setItem("activeCommunityCode", targetCode);
@@ -451,7 +478,7 @@ export default function Onboarding() {
 
   if (!user) return null;
 
-  if (initialCodeParam && loadingData && !currentCommunity) {
+  if (initialCodeParam && (loadingData || loadingInvite) && !currentCommunity) {
     return (
       <div className="min-h-screen bg-[#0f0a1a] flex items-center justify-center">
         <Spinner message="Loading community invite..." size="lg" />
@@ -571,10 +598,10 @@ export default function Onboarding() {
 
             <button
               onClick={handleCodeSubmit}
-              disabled={!communityCode.trim()}
+              disabled={!communityCode.trim() || checkingCode}
               className="w-full bg-gradient-to-r from-grape-600 to-purple-500 hover:from-grape-500 hover:to-purple-400 disabled:opacity-50 disabled:cursor-not-allowed text-white py-4 rounded-xl font-bold text-lg transition-all"
             >
-              Continue
+              {checkingCode ? "Checking..." : "Continue"}
             </button>
           </div>
         </div>
@@ -751,17 +778,8 @@ export default function Onboarding() {
     );
   }
 
-  const creatorObj = firstOf(currentCommunity?.creator);
-  const creatorProfiles = Array.isArray(creatorObj?.profile)
-    ? creatorObj.profile
-    : creatorObj?.profile
-      ? [creatorObj.profile]
-      : [];
-  const creatorProfile = creatorProfiles[0];
-  const ownerName: string | undefined = creatorProfile?.name;
-  const ownerPhoto: string | undefined =
-    creatorProfile?.photoUrl ||
-    (Array.isArray(creatorProfile?.photoUrls) ? creatorProfile.photoUrls[0] : undefined);
+  const ownerName: string | undefined = currentCommunity?.ownerName || undefined;
+  const ownerPhoto: string | undefined = currentCommunity?.ownerPhoto || undefined;
   const ownerMessage: string | undefined = currentCommunity?.description?.trim();
 
   // Step 2: Profile form
@@ -782,10 +800,21 @@ export default function Onboarding() {
 
       {currentCommunity?.coverImageUrl && (
         <div className="w-full h-48 sm:h-64 relative border-b border-grape-900/50">
-          <StorageImage 
-            pathOrUrl={currentCommunity.coverImageUrl} 
-            className="w-full h-full object-cover" 
-          />
+          {currentCommunity.coverImageUrl.startsWith("http") ||
+            currentCommunity.coverImageUrl.startsWith("blob:")
+            ? (
+              <img
+                src={currentCommunity.coverImageUrl}
+                alt=""
+                className="w-full h-full object-cover"
+              />
+            )
+            : (
+              <StorageImage
+                pathOrUrl={currentCommunity.coverImageUrl}
+                className="w-full h-full object-cover"
+              />
+            )}
           <div className="absolute inset-0 bg-gradient-to-t from-[#0f0a1a] to-transparent"></div>
         </div>
       )}
@@ -812,11 +841,19 @@ export default function Onboarding() {
           <div className="mb-6 bg-grape-950/70 border border-grape-700/80 rounded-xl p-4 text-left">
             <div className="flex items-center gap-3 mb-2">
               {ownerPhoto ? (
-                <StorageImage
-                  pathOrUrl={ownerPhoto}
-                  alt={ownerName || "Organizer"}
-                  className="w-9 h-9 rounded-full object-cover border border-grape-500 flex-shrink-0"
-                />
+                ownerPhoto.startsWith("http") || ownerPhoto.startsWith("blob:") ? (
+                  <img
+                    src={ownerPhoto}
+                    alt={ownerName || "Organizer"}
+                    className="w-9 h-9 rounded-full object-cover border border-grape-500 flex-shrink-0"
+                  />
+                ) : (
+                  <StorageImage
+                    pathOrUrl={ownerPhoto}
+                    alt={ownerName || "Organizer"}
+                    className="w-9 h-9 rounded-full object-cover border border-grape-500 flex-shrink-0"
+                  />
+                )
               ) : (
                 <div className="w-9 h-9 rounded-full bg-gradient-to-br from-grape-500 to-purple-500 flex items-center justify-center text-white font-bold text-sm flex-shrink-0">
                   {(ownerName || currentCommunity?.name || "O").charAt(0).toUpperCase()}
